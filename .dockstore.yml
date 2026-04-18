@@ -1,0 +1,12 @@
+version: 1.2
+workflows:
+  - subclass: nfl
+    primaryDescriptorPath: /main.nf
+    readMePath: /README.md
+    name: gwas-training
+    publish: true
+    topic: Genome-Wide Association Study (GWAS) pipeline using PLINK2. Handles VCF-to-PLINK conversion, quality control, HWE filtering, PCA, phenotype/covariate updates, and association analysis. Emits structured errors (fedimpute_error.json) for the AfriGen-D FedImpute platform.
+    latestTagAsDefault: true
+    authors:
+      - name: AfriGen-D
+        email: support@bioinformaticsinstitute.africa

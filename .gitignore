@@ -1,0 +1,7 @@
+work/
+results/
+.nextflow*
+*.log
+*.bak
+*.bak.*
+.DS_Store
