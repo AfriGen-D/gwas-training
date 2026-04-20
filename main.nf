@@ -93,6 +93,14 @@ workflow {
     // Generate Manhattan and QQ plots
     plot_script_ch = Channel.fromPath("${projectDir}/bin/plot_gwas.py")
     PLOT_GWAS(gwas_results_ch, plot_script_ch)
+
+    // Publication-quality plots (gwaslab) -- runs alongside the basic
+    // matplotlib plots above so users get both. Disable by setting
+    // params.publication_plots = false.
+    if (params.publication_plots != false) {
+        pub_script_ch = Channel.fromPath("${projectDir}/bin/plot_gwas_publication.py")
+        PLOT_GWAS_PUBLICATION(gwas_results_ch, pub_script_ch)
+    }
 }
 
 // Process definitions
@@ -359,6 +367,40 @@ process PLOT_GWAS {
     script:
     """
     python3 $plot_script $gwas_results -o . -p gwas
+    """
+}
+
+process PLOT_GWAS_PUBLICATION {
+    // Publication-quality Manhattan + QQ + lambda using the gwaslab package.
+    // Format auto-detected from the sumstats file extension; PLINK2 .glm.firth
+    // is the default for this pipeline.
+
+    label 'plotting'
+    publishDir "${params.outdir}", mode: 'copy', pattern: "manhattan_plot.png"
+    publishDir "${params.outdir}", mode: 'copy', pattern: "qq_plot.png"
+    publishDir "${params.outdir}", mode: 'copy', pattern: "publication_combined.png"
+    publishDir "${params.outdir}", mode: 'copy', pattern: "lambda.txt"
+
+    input:
+    path gwas_results
+    path plot_script
+
+    output:
+    path "manhattan_plot.png",        emit: manhattan
+    path "qq_plot.png",               emit: qq
+    path "publication_combined.png",  emit: combined, optional: true
+    path "lambda.txt",                emit: lambda_report
+
+    script:
+    def fmt = params.gwaslab_format ?: 'plink2'
+    def sig = params.sig_threshold ?: '5e-8'
+    """
+    python3 $plot_script $gwas_results \\
+        --outdir . \\
+        --format ${fmt} \\
+        --sig ${sig} \\
+        --title '${params.project ?: "GWAS"}' \\
+        --dpi 300
     """
 }
 
