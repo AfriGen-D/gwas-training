@@ -62,7 +62,7 @@ def main():
         anno=anno_flag,
         sig_level=args.sig,
         save=os.path.join(args.outdir, "manhattan_plot.png"),
-        save_args={"dpi": args.dpi, "bbox_inches": "tight"},
+        save_args={"dpi": args.dpi},   # gwaslab adds bbox_inches="tight" itself
     )
 
     # 2. QQ plot (lambda is computed and shown automatically by gwaslab)
@@ -71,7 +71,7 @@ def main():
         mode="qq",
         title=f"{args.title} - QQ",
         save=os.path.join(args.outdir, "qq_plot.png"),
-        save_args={"dpi": args.dpi, "bbox_inches": "tight"},
+        save_args={"dpi": args.dpi},   # gwaslab adds bbox_inches="tight" itself
     )
 
     # 3. Combined publication figure
@@ -82,7 +82,7 @@ def main():
         anno=anno_flag,
         sig_level=args.sig,
         save=os.path.join(args.outdir, "publication_combined.png"),
-        save_args={"dpi": args.dpi, "bbox_inches": "tight"},
+        save_args={"dpi": args.dpi},   # gwaslab adds bbox_inches="tight" itself
     )
 
     # 4. Lambda (genomic inflation factor) -- gwaslab computes it; persist
