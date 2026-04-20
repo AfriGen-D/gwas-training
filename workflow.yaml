@@ -1,0 +1,132 @@
+# FedImpute / WES workflow registration manifest.
+#
+# Read by the AfriGen-D WES service to advertise this pipeline to the FedImpute
+# UI workflow picker. Same shape as imputationserver2's entry.
+
+slug: gwas-training
+name: GWAS Training
+description: |
+  Genome-Wide Association Study (GWAS) using PLINK2. Converts VCF to PLINK
+  binary, applies QC (MAF, missingness, HWE), runs PCA for population
+  stratification, and performs Firth-corrected logistic regression.
+
+  Outputs:
+    - PCA plots
+    - PLINK2 GWAS results (.glm.firth)
+    - Manhattan + QQ plots (matplotlib)
+    - Publication-quality Manhattan + QQ + lambda (gwaslab)
+
+version: 1.1.0
+category: post-imputation
+icon: dna
+
+source:
+  type: git
+  url: https://github.com/AfriGen-D/gwas-training
+  ref: main
+  main_script: main.nf
+
+stages:
+  - id: vcf_to_plink
+    label: VCF to PLINK
+    processes: [VCF_TO_PLINK]
+  - id: qc
+    label: Quality Control
+    processes: [PLINK_QC, PLINK_HWE]
+  - id: pca
+    label: PCA + Plots
+    processes: [PCA_ANALYSIS, PLOT_PCA]
+  - id: phenotype_match
+    label: Phenotype Matching
+    processes: [UPDATE_PHENOTYPE, UPDATE_COVARIATE]
+  - id: gwas
+    label: GWAS Analysis
+    processes: [PLINK2_GWAS, PLINK2_GWAS_NO_COVAR]
+  - id: viz
+    label: Visualization
+    processes: [PLOT_GWAS, PLOT_GWAS_PUBLICATION]
+
+# Form fields shown in the FedImpute "New Job" UI.
+# IMPORTANT: phenotype is a REQUIRED file upload. Without it, the pipeline
+# fails at UPDATE_PHENOTYPE with an opaque "tail: cannot open" error -- so
+# the UI must enforce the upload, not let users submit without one.
+inputs:
+  - name: genotype
+    label: Genotype VCF (.vcf.gz)
+    type: file
+    accept: ['.vcf.gz']
+    required: true
+    help: Single-chromosome VCF, hg38 by default. From an imputation run or your own genotypes.
+
+  - name: phenotype
+    label: Phenotype file
+    type: file
+    accept: ['.txt', '.tsv']
+    required: true   # <-- enforce upload server-side; pipeline fails without it
+    help: |
+      Tab-separated. Header line: "FID IID <phenotype_col>".
+      Phenotype values: 0/1 (case/control) or numeric (quantitative).
+      Sample IDs must match the VCF.
+
+  - name: phenotype_col
+    label: Phenotype column name
+    type: text
+    default: B1
+    required: true
+    help: Column name in the phenotype file (header row 1, columns 3+).
+
+  - name: covariate
+    label: Covariate file (optional)
+    type: file
+    accept: ['.txt', '.tsv']
+    required: false
+    help: |
+      Tab-separated. Header line: "FID IID <cov1> <cov2> ...".
+      Used as additional covariates in the regression. PCA components are
+      added automatically -- no need to include them here.
+
+  - name: covariate_cols
+    label: Covariate column names (comma-separated)
+    type: text
+    default: ''
+    required: false
+    help: e.g. "AGE,SEX,PC1,PC2". Leave empty to use all covariate columns.
+
+  - name: build
+    label: Genome build
+    type: select
+    options: [hg38, hg19]
+    default: hg38
+
+  - name: project
+    label: Project name
+    type: text
+    required: true
+    default: gwas-training
+
+  - name: maf
+    label: MAF threshold (PLINK --maf)
+    type: number
+    default: 0.01
+    min: 0
+    max: 0.5
+    step: 0.001
+
+  - name: hwe
+    label: HWE p-value threshold (PLINK --hwe)
+    type: number
+    default: 0.000001
+    min: 0
+    max: 1
+    step: 0.000001
+
+  - name: publication_plots
+    label: Generate publication plots (gwaslab)
+    type: boolean
+    default: true
+    help: Adds ~10s; produces Manhattan + QQ + lambda figures suitable for papers.
+
+resources:
+  cpus: 2
+  memory: 4G
+  walltime: 60m

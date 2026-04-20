@@ -58,9 +58,29 @@ workflow {
         Threads: ${params.threads}
     """
 
-    // Define input channels
-    genotype_ch = Channel.value(params.genotype)
-    phenotype_ch = Channel.value(params.phenotype)
+    // Validate required inputs upfront so the user gets a clear error
+    // instead of an opaque "tail: cannot open ..." 4 stages later.
+    if (!params.genotype) {
+        exit 1, "ERROR: --genotype is required (path to a .vcf.gz file)"
+    }
+    if (!params.phenotype) {
+        exit 1, "ERROR: --phenotype is required (path to a phenotype file). Upload one via the FedImpute 'Phenotype file' field."
+    }
+    if (!file(params.phenotype).exists()) {
+        exit 1, "ERROR: phenotype file not found: ${params.phenotype}\n" +
+                "       Expected an absolute path to an uploaded file. " +
+                "Tab-separated, header 'FID IID <phenotype_col>', " +
+                "phenotype values 0/1 for case/control or numeric for quantitative."
+    }
+    if (params.covariate && !file(params.covariate).exists()) {
+        exit 1, "ERROR: covariate file not found: ${params.covariate}"
+    }
+
+    // Define input channels. Use fromPath so Nextflow STAGES the files into
+    // each process's work dir -- otherwise the file path is just a string and
+    // the script can't read it.
+    genotype_ch  = Channel.fromPath(params.genotype, checkIfExists: true)
+    phenotype_ch = Channel.fromPath(params.phenotype, checkIfExists: true)
 
     // Convert VCF to PLINK format
     vcf_to_bed_ch = VCF_TO_PLINK(genotype_ch)
@@ -81,7 +101,7 @@ workflow {
 
     // Handle optional covariate and run GWAS
     if (params.covariate) {
-        covariate_ch = Channel.value(params.covariate)
+        covariate_ch = Channel.fromPath(params.covariate, checkIfExists: true)
         covariate_updated_ch = UPDATE_COVARIATE(hwe_ch, covariate_ch)
         gwas_out = PLINK2_GWAS(hwe_ch, phenotype_updated_ch, covariate_updated_ch)
         gwas_results_ch = gwas_out.results
@@ -106,11 +126,11 @@ workflow {
 // Process definitions
 process VCF_TO_PLINK {
     input:
-    val vcf
-    
+    path vcf   // path (not val) -- Nextflow stages the file into work dir
+
     output:
     tuple path("plink_converted.bed"), path("plink_converted.bim"), path("plink_converted.fam")
-    
+
     script:
     """
     plink2 \\
@@ -216,8 +236,8 @@ process PLOT_PCA {
 process UPDATE_PHENOTYPE {
     input:
     tuple path(bed), path(bim), path(fam)
-    val phenotype_file
-    
+    path phenotype_file   // path (not val) -- Nextflow stages the actual file
+
     output:
     path "phenotype_updated.txt"
     
@@ -265,8 +285,8 @@ process UPDATE_PHENOTYPE {
 process UPDATE_COVARIATE {
     input:
     tuple path(bed), path(bim), path(fam)
-    val covariate_file
-    
+    path covariate_file   // path (not val) -- Nextflow stages the actual file
+
     output:
     path "covariate_updated.txt"
     
