@@ -53,7 +53,7 @@ workflow {
 
         Analysis Parameters:
         ------------------
-        Covariate columns: ${params.covariate_cols}
+        Covariate columns: ${params.covariate_cols ?: 'all'}
         Phenotype column: ${params.phenotype_col}
         Threads: ${params.threads}
     """
@@ -76,11 +76,11 @@ workflow {
         exit 1, "ERROR: covariate file not found: ${params.covariate}"
     }
 
-    // Define input channels. Use fromPath so Nextflow STAGES the files into
-    // each process's work dir -- otherwise the file path is just a string and
-    // the script can't read it.
+    // Define input channels. Pass files as file objects so Nextflow STAGES them
+    // into each process's work dir. The phenotype is a value channel so it can
+    // be read by every task, not only the first one.
     genotype_ch  = Channel.fromPath(params.genotype, checkIfExists: true)
-    phenotype_ch = Channel.fromPath(params.phenotype, checkIfExists: true)
+    phenotype_ch = Channel.value(file(params.phenotype, checkIfExists: true))
 
     // Convert VCF to PLINK format
     vcf_to_bed_ch = VCF_TO_PLINK(genotype_ch)
@@ -93,7 +93,7 @@ workflow {
     pca_out = PCA_ANALYSIS(hwe_ch)
 
     // Generate PCA plots
-    pca_plot_script_ch = Channel.fromPath("${projectDir}/bin/plot_pca.py")
+    pca_plot_script_ch = Channel.value(file("${projectDir}/bin/plot_pca.py", checkIfExists: true))
     PLOT_PCA(pca_out.eigenvec, pca_out.eigenval, pca_plot_script_ch)
 
     // Create updated phenotype file with matching sample IDs
@@ -101,7 +101,7 @@ workflow {
 
     // Handle optional covariate and run GWAS
     if (params.covariate) {
-        covariate_ch = Channel.fromPath(params.covariate, checkIfExists: true)
+        covariate_ch = Channel.value(file(params.covariate, checkIfExists: true))
         covariate_updated_ch = UPDATE_COVARIATE(hwe_ch, covariate_ch)
         gwas_out = PLINK2_GWAS(hwe_ch, phenotype_updated_ch, covariate_updated_ch)
         gwas_results_ch = gwas_out.results
@@ -111,14 +111,14 @@ workflow {
     }
 
     // Generate Manhattan and QQ plots
-    plot_script_ch = Channel.fromPath("${projectDir}/bin/plot_gwas.py")
+    plot_script_ch = Channel.value(file("${projectDir}/bin/plot_gwas.py", checkIfExists: true))
     PLOT_GWAS(gwas_results_ch, plot_script_ch)
 
     // Publication-quality plots (gwaslab) -- runs alongside the basic
     // matplotlib plots above so users get both. Disable by setting
     // params.publication_plots = false.
     if (params.publication_plots != false) {
-        pub_script_ch = Channel.fromPath("${projectDir}/bin/plot_gwas_publication.py")
+        pub_script_ch = Channel.value(file("${projectDir}/bin/plot_gwas_publication.py", checkIfExists: true))
         PLOT_GWAS_PUBLICATION(gwas_results_ch, pub_script_ch)
     }
 }
@@ -331,6 +331,8 @@ process PLINK2_GWAS {
     path "gwas_results.log"
 
     script:
+    // No --covariate_cols means "use every column in the covariate file"
+    def covar_cols = params.covariate_cols ? "--covar-col-nums ${params.covariate_cols}" : ''
     """
     # Run GWAS analysis with covariates
     plink2 \\
@@ -340,7 +342,8 @@ process PLINK2_GWAS {
         --pheno $phenotype \\
         --pheno-name ${params.phenotype_col} \\
         --covar $covariate \\
-        --covar-col-nums ${params.covariate_cols} \\
+        ${covar_cols} \\
+        --covar-variance-standardize \\
         --glm hide-covar firth \\
         --threads ${params.threads} \\
         --out gwas_results
@@ -367,7 +370,7 @@ process PLINK2_GWAS_NO_COVAR {
         --fam $fam \\
         --pheno $phenotype \\
         --pheno-name ${params.phenotype_col} \\
-        --glm firth \\
+        --glm firth allow-no-covars \\
         --threads ${params.threads} \\
         --out gwas_results
     """
@@ -442,7 +445,7 @@ workflow imputation_comparison {
     """
 
     // Input channels
-    phenotype_ch = Channel.value(params.phenotype)
+    phenotype_ch = Channel.value(file(params.phenotype, checkIfExists: true))
 
     // Create separate channels for each process that needs the VCF
     vcf_for_r2 = Channel.fromPath(params.imputed_vcf)
@@ -452,7 +455,7 @@ workflow imputation_comparison {
 
     // Plot R2 distribution from imputed VCF (two-step: extract then plot)
     r2_values = EXTRACT_R2_VALUES(vcf_for_r2)
-    r2_script_ch = Channel.fromPath("${projectDir}/bin/plot_r2_distribution.py")
+    r2_script_ch = Channel.value(file("${projectDir}/bin/plot_r2_distribution.py", checkIfExists: true))
     PLOT_R2_DISTRIBUTION(r2_values, r2_script_ch)
 
     // Extract TYPED variants (original genotyped)
@@ -481,7 +484,7 @@ workflow imputation_comparison {
     qc_gwas = PLINK2_GWAS_QC(qc_bed, qc_pheno)
 
     // Generate comparison plot
-    comparison_script_ch = Channel.fromPath("${projectDir}/bin/plot_gwas_comparison.py")
+    comparison_script_ch = Channel.value(file("${projectDir}/bin/plot_gwas_comparison.py", checkIfExists: true))
     PLOT_COMPARISON(typed_gwas.results, raw_gwas.results, qc_gwas.results, comparison_script_ch)
 }
 
@@ -715,7 +718,7 @@ process PLINK_HWE_FILTERED {
 process UPDATE_PHENOTYPE_TYPED {
     input:
     tuple path(bed), path(bim), path(fam)
-    val phenotype_file
+    path phenotype_file
 
     output:
     path "typed_phenotype.txt"
@@ -737,7 +740,7 @@ process UPDATE_PHENOTYPE_TYPED {
 process UPDATE_PHENOTYPE_RAW {
     input:
     tuple path(bed), path(bim), path(fam)
-    val phenotype_file
+    path phenotype_file
 
     output:
     path "raw_phenotype.txt"
@@ -759,7 +762,7 @@ process UPDATE_PHENOTYPE_RAW {
 process UPDATE_PHENOTYPE_QC {
     input:
     tuple path(bed), path(bim), path(fam)
-    val phenotype_file
+    path phenotype_file
 
     output:
     path "qc_phenotype.txt"
@@ -794,7 +797,7 @@ process PLINK2_GWAS_TYPED {
     """
     plink2 --bed $bed --bim $bim --fam $fam \\
         --pheno $phenotype --pheno-name ${params.phenotype_col} \\
-        --glm firth --threads ${params.threads} --out typed_gwas
+        --glm firth allow-no-covars --threads ${params.threads} --out typed_gwas
     """
 }
 
@@ -813,7 +816,7 @@ process PLINK2_GWAS_RAW {
     """
     plink2 --bed $bed --bim $bim --fam $fam \\
         --pheno $phenotype --pheno-name ${params.phenotype_col} \\
-        --glm firth --threads ${params.threads} --out raw_gwas
+        --glm firth allow-no-covars --threads ${params.threads} --out raw_gwas
     """
 }
 
@@ -832,7 +835,7 @@ process PLINK2_GWAS_QC {
     """
     plink2 --bed $bed --bim $bim --fam $fam \\
         --pheno $phenotype --pheno-name ${params.phenotype_col} \\
-        --glm firth --threads ${params.threads} --out qc_gwas
+        --glm firth allow-no-covars --threads ${params.threads} --out qc_gwas
     """
 }
 

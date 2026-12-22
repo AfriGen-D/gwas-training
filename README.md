@@ -15,16 +15,56 @@ as an optional post-imputation analysis workflow.
 
 ## Running
 
+You need [Nextflow](https://www.nextflow.io/) (tested with 25.04.8) and Docker or
+Singularity. All tools run in containers.
+
 ```bash
 nextflow run main.nf -profile docker \
-    --genotype /path/to/chr*.vcf.gz \
-    --phenotype /path/to/phenotype.txt \
-    --covariate /path/to/covariates.txt \
+    --genotype my_data.vcf.gz \
+    --phenotype phenotype.txt \
+    --covariate covariates.txt \
     --outdir results
 ```
 
-Parameter reference lives in `main.nf` under the `params` block and the
-`log.info` banner at the top of the `workflow` definition.
+### Try it on simulated data
+
+No real genotypes are needed. This writes 200 simulated people, with one variant
+on chromosome 1 that affects the trait, then runs the whole pipeline:
+
+```bash
+python3 tests/make_test_data.py test-data
+```
+
+```bash
+nextflow run main.nf -profile docker --genotype "$PWD/test-data/chr1.vcf.gz" --phenotype "$PWD/test-data/phenotype.txt" --outdir results
+```
+
+### Input files
+
+The phenotype file is a text table separated by tabs or spaces. The first line
+names the columns, and the sample IDs must match the VCF:
+
+```text
+FID     IID     B1
+SIM001  SIM001  1
+SIM002  SIM002  2
+```
+
+For case/control traits use `1` for control and `2` for case. The covariate file
+has the same first two columns, followed by one column per covariate.
+
+PCA needs at least 50 samples; with fewer, PLINK 2 stops with an error.
+
+### Comparing typed and imputed variants
+
+This second entry point takes an imputed VCF with `INFO/R2`, `INFO/TYPED` and
+`FORMAT/DS`, and compares association results across three variant sets:
+
+```bash
+nextflow run main.nf -entry imputation_comparison -profile docker --imputed_vcf imputed.vcf.gz --phenotype phenotype.txt --outdir results
+```
+
+All parameters and their defaults are in `nextflow.config`.
 
 ## Structured errors
 
