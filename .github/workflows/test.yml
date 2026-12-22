@@ -19,6 +19,8 @@ jobs:
       - uses: nf-core/setup-nextflow@v2
         with:
           version: '25.04.8'
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
       - name: Simulate test data
         run: python3 tests/make_test_data.py test-data
       - name: GWAS with covariates
@@ -28,11 +30,18 @@ jobs:
             --outdir out/covar
           tests/check_outputs.sh out/covar gwas_results.B1.glm.firth gwas_manhattan.png \
             gwas_qq.png pca_scatter.png pca_scree.png manhattan_plot.png qq_plot.png lambda.txt
+          tests/check_top_hit.py out/covar/gwas_results.B1.glm.firth rs1_100
       - name: GWAS without covariates
         run: |
           nextflow run main.nf -profile docker --genotype "$PWD/test-data/chr1.vcf.gz" \
             --phenotype "$PWD/test-data/phenotype.txt" --outdir out/nocovar
           tests/check_outputs.sh out/nocovar gwas_results.B1.glm.firth gwas_manhattan.png
+      - name: Quantitative trait, two chromosomes, named covariate
+        run: |
+          nextflow run main.nf -profile docker --genotype "$PWD/test-data/chr*.vcf.gz" \
+            --phenotype "$PWD/test-data/phenotype.txt" --phenotype_col QT \
+            --covariate "$PWD/test-data/covariate.txt" --covariate_cols AGE --outdir out/quant
+          tests/check_top_hit.py out/quant/gwas_results.QT.glm.linear rs1_100 700
       - name: Imputation comparison
         run: |
           nextflow run main.nf -entry imputation_comparison -profile docker \

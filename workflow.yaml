@@ -29,7 +29,7 @@ source:
 stages:
   - id: vcf_to_plink
     label: VCF to PLINK
-    processes: [VCF_TO_PLINK]
+    processes: [MERGE_VCFS, VCF_TO_PLINK]
   - id: qc
     label: Quality Control
     processes: [PLINK_QC, PLINK_HWE]
@@ -56,7 +56,7 @@ inputs:
     type: file
     accept: ['.vcf.gz']
     required: true
-    help: Single-chromosome VCF, hg38 by default. From an imputation run or your own genotypes.
+    help: One VCF, hg38 by default. From an imputation run or your own genotypes.
 
   - name: phenotype
     label: Phenotype file
@@ -65,7 +65,8 @@ inputs:
     required: true   # <-- enforce upload server-side; pipeline fails without it
     help: |
       Tab-separated. Header line: "FID IID <phenotype_col>".
-      Phenotype values: 0/1 (case/control) or numeric (quantitative).
+      Case/control: 1 = control, 2 = case (0/1 is also accepted).
+      Quantitative: any other numbers.
       Sample IDs must match the VCF.
 
   - name: phenotype_col
@@ -82,7 +83,7 @@ inputs:
     required: false
     help: |
       Tab-separated. Header line: "FID IID <cov1> <cov2> ...".
-      Used as additional covariates in the regression. PCA components are
+      Used as additional covariates in the regression. Principal components are
       added automatically -- no need to include them here.
 
   - name: covariate_cols
@@ -90,7 +91,15 @@ inputs:
     type: text
     default: ''
     required: false
-    help: e.g. "AGE,SEX,PC1,PC2". Leave empty to use all covariate columns.
+    help: e.g. "AGE,SEX". Leave empty to use all covariate columns.
+
+  - name: pcs_as_covariates
+    label: Principal components to correct for
+    type: number
+    default: 4
+    min: 0
+    max: 10
+    step: 1
 
   - name: build
     label: Genome build
