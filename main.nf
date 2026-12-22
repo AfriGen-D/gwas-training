@@ -40,6 +40,7 @@ workflow {
         GWAS Workflow
         =============
         genotype: ${params.genotype}
+        principal components as covariates: ${params.pcs_as_covariates}
         phenotype: ${params.phenotype}
         covariates: ${params.covariate ?: 'None'}
         output directory: ${params.outdir}
@@ -79,7 +80,12 @@ workflow {
     // Define input channels. Pass files as file objects so Nextflow STAGES them
     // into each process's work dir. The phenotype is a value channel so it can
     // be read by every task, not only the first one.
-    genotype_ch  = Channel.fromPath(params.genotype, checkIfExists: true)
+    // A glob such as chr*.vcf.gz is joined into one file first, so that QC, PCA
+    // and association run once over every chromosome
+    vcfs = files(params.genotype, checkIfExists: true)
+        .sort { it.name.replaceAll(/\d+/) { digits -> digits.padLeft(6, '0') } }
+    genotype_ch  = vcfs.size() > 1 ? MERGE_VCFS(Channel.value(vcfs)) : Channel.value(vcfs[0])
+    match_script_ch = Channel.value(file("${projectDir}/bin/match_samples.awk", checkIfExists: true))
     phenotype_ch = Channel.value(file(params.phenotype, checkIfExists: true))
 
     // Convert VCF to PLINK format
@@ -97,12 +103,13 @@ workflow {
     PLOT_PCA(pca_out.eigenvec, pca_out.eigenval, pca_plot_script_ch)
 
     // Create updated phenotype file with matching sample IDs
-    phenotype_updated_ch = UPDATE_PHENOTYPE(hwe_ch, phenotype_ch)
+    phenotype_updated_ch = UPDATE_PHENOTYPE(hwe_ch, phenotype_ch, match_script_ch)
 
-    // Handle optional covariate and run GWAS
-    if (params.covariate) {
-        covariate_ch = Channel.value(file(params.covariate, checkIfExists: true))
-        covariate_updated_ch = UPDATE_COVARIATE(hwe_ch, covariate_ch)
+    // Covariates: the user's file plus the first principal components, which
+    // correct for population structure
+    if (params.covariate || params.pcs_as_covariates > 0) {
+        covariate_ch = params.covariate ? Channel.value(file(params.covariate, checkIfExists: true)) : Channel.value([])
+        covariate_updated_ch = UPDATE_COVARIATE(hwe_ch, covariate_ch, pca_out.eigenvec, match_script_ch)
         gwas_out = PLINK2_GWAS(hwe_ch, phenotype_updated_ch, covariate_updated_ch)
         gwas_results_ch = gwas_out.results
     } else {
@@ -124,6 +131,19 @@ workflow {
 }
 
 // Process definitions
+process MERGE_VCFS {
+    input:
+    path vcfs
+
+    output:
+    path "merged.vcf.gz"
+
+    script:
+    """
+    bcftools concat ${vcfs} -Oz -o merged.vcf.gz
+    """
+}
+
 process VCF_TO_PLINK {
     input:
     path vcf   // path (not val) -- Nextflow stages the file into work dir
@@ -135,6 +155,9 @@ process VCF_TO_PLINK {
     """
     plink2 \\
         --vcf $vcf \\
+        --max-alleles 2 \\
+        --set-missing-var-ids '@:#:\\$r:\\$a' \\
+        --new-id-max-allele-len 100 \\
         --make-bed \\
         --out plink_converted
     """
@@ -236,85 +259,32 @@ process PLOT_PCA {
 process UPDATE_PHENOTYPE {
     input:
     tuple path(bed), path(bim), path(fam)
-    path phenotype_file   // path (not val) -- Nextflow stages the actual file
+    path phenotype_file
+    path match_script
 
     output:
     path "phenotype_updated.txt"
-    
+
     script:
     """
-    # Create updated phenotype file with sample IDs from FAM file
-    echo "FID IID ${params.phenotype_col}" > phenotype_updated.txt
-    
-    # Extract sample IDs from the phenotype file (skip header)
-    tail -n +2 $phenotype_file > pheno_data.txt
-    
-    # Process each sample in the FAM file
-    cat $fam | while read fid iid rest; do
-        # Extract original ID (before underscore if present)
-        orig_id=\$(echo \$iid | cut -d'_' -f1)
-        
-        # Look for this ID in the phenotype file and get its phenotype value
-        pheno_value=\$(grep -w \$orig_id pheno_data.txt | awk '{print \$3}')
-        
-        # If found, add to new phenotype file with FAM file IDs
-        if [ ! -z "\$pheno_value" ]; then
-            echo "\$fid \$iid \$pheno_value" >> phenotype_updated.txt
-        fi
-    done
-    
-    # Count data rows (exclude header). Single-layer bash only: nesting
-    # \$(...) inside \$((...)) confuses the Groovy parser -- switch to
-    # tail + wc so there is exactly one subshell, escaped once.
-    sample_count=\$(tail -n +2 phenotype_updated.txt | wc -l)
-    echo "Created phenotype file with \$sample_count matched samples (+ header)" >&2
-
-    # Fail early with a clear error if no sample IDs matched — prevents downstream
-    # plink2 from erroring with the opaque "exit status 7 / no entries correspond"
-    if [ "\$sample_count" -le 0 ]; then
-        fam_sample=\$(head -1 $fam | awk '{print \$2}')
-        pheno_sample=\$(head -1 pheno_data.txt | awk '{print \$2}')
-        echo "ERROR: No sample IDs from VCF (e.g. '\$fam_sample') matched any in the phenotype file (e.g. '\$pheno_sample')." >&2
-        echo "       The GWAS Training pipeline uses a 1000-Genomes-derived phenotype file by default." >&2
-        echo "       Submit a VCF with 1000 Genomes sample IDs, or upload a custom phenotype file." >&2
-        exit 1
-    fi
+    awk -f $match_script -v table=$phenotype_file -v cols='${params.phenotype_col}' -v pheno=1 $fam > phenotype_updated.txt
     """
 }
 
 process UPDATE_COVARIATE {
     input:
     tuple path(bed), path(bim), path(fam)
-    path covariate_file   // path (not val) -- Nextflow stages the actual file
+    path covariate_file   // empty when only principal components are used
+    path eigenvec
+    path match_script
 
     output:
     path "covariate_updated.txt"
-    
+
     script:
+    def table = covariate_file ? "-v table=${covariate_file} -v cols='${params.covariate_cols ?: ''}'" : ''
     """
-    # Get header from original covariate file
-    head -n 1 $covariate_file > covariate_updated.txt
-    
-    # Extract data part of the covariate file (skip header)
-    tail -n +2 $covariate_file > covar_data.txt
-    
-    # Process each sample in the FAM file
-    cat $fam | while read fid iid rest; do
-        # Extract original ID (before underscore if present)
-        orig_id=\$(echo \$iid | cut -d'_' -f1)
-        
-        # Look for this ID in the covariate file and get its values
-        covar_line=\$(grep -w \$orig_id covar_data.txt || true)
-        
-        # If found, add to new covariate file with FAM file IDs
-        if [ ! -z "\$covar_line" ]; then
-            # Replace the ID in the line with the FAM file ID
-            echo "\$covar_line" | awk -v fid=\$fid -v iid=\$iid '{OFS=" "; \$1=fid; \$2=iid; print \$0}' >> covariate_updated.txt
-        fi
-    done
-    
-    # Print stats
-    echo "Created covariate file with \$(cat covariate_updated.txt | wc -l) samples (including header)" >&2
+    awk -f $match_script $table -v pcfile=$eigenvec -v npcs=${params.pcs_as_covariates} $fam > covariate_updated.txt
     """
 }
 
@@ -327,12 +297,10 @@ process PLINK2_GWAS {
     path covariate
 
     output:
-    path "gwas_results.${params.phenotype_col}.glm.firth", emit: results
+    path "gwas_results.${params.phenotype_col}.glm.{firth,linear}", emit: results
     path "gwas_results.log"
 
     script:
-    // No --covariate_cols means "use every column in the covariate file"
-    def covar_cols = params.covariate_cols ? "--covar-col-nums ${params.covariate_cols}" : ''
     """
     # Run GWAS analysis with covariates
     plink2 \\
@@ -342,7 +310,6 @@ process PLINK2_GWAS {
         --pheno $phenotype \\
         --pheno-name ${params.phenotype_col} \\
         --covar $covariate \\
-        ${covar_cols} \\
         --covar-variance-standardize \\
         --glm hide-covar firth \\
         --threads ${params.threads} \\
@@ -358,7 +325,7 @@ process PLINK2_GWAS_NO_COVAR {
     path phenotype
 
     output:
-    path "gwas_results.${params.phenotype_col}.glm.firth", emit: results
+    path "gwas_results.${params.phenotype_col}.glm.{firth,linear}", emit: results
     path "gwas_results.log"
 
     script:
@@ -474,9 +441,10 @@ workflow imputation_comparison {
     typed_hwe = PLINK_HWE_TYPED(typed_qc, params.hwe)
 
     // Update phenotypes for each
-    typed_pheno = UPDATE_PHENOTYPE_TYPED(typed_hwe, phenotype_ch)
-    raw_pheno = UPDATE_PHENOTYPE_RAW(raw_bed, phenotype_ch)
-    qc_pheno = UPDATE_PHENOTYPE_QC(qc_bed, phenotype_ch)
+    match_script_ch = Channel.value(file("${projectDir}/bin/match_samples.awk", checkIfExists: true))
+    typed_pheno = UPDATE_PHENOTYPE_TYPED(typed_hwe, phenotype_ch, match_script_ch)
+    raw_pheno = UPDATE_PHENOTYPE_RAW(raw_bed, phenotype_ch, match_script_ch)
+    qc_pheno = UPDATE_PHENOTYPE_QC(qc_bed, phenotype_ch, match_script_ch)
 
     // Run GWAS on each
     typed_gwas = PLINK2_GWAS_TYPED(typed_hwe, typed_pheno)
@@ -719,21 +687,14 @@ process UPDATE_PHENOTYPE_TYPED {
     input:
     tuple path(bed), path(bim), path(fam)
     path phenotype_file
+    path match_script
 
     output:
     path "typed_phenotype.txt"
 
     script:
     """
-    echo "FID IID ${params.phenotype_col}" > typed_phenotype.txt
-    tail -n +2 $phenotype_file > pheno_data.txt
-    cat $fam | while read fid iid rest; do
-        orig_id=\$(echo \$iid | cut -d'_' -f1)
-        pheno_value=\$(grep -w \$orig_id pheno_data.txt | awk '{print \$3}')
-        if [ ! -z "\$pheno_value" ]; then
-            echo "\$fid \$iid \$pheno_value" >> typed_phenotype.txt
-        fi
-    done
+    awk -f $match_script -v table=$phenotype_file -v cols='${params.phenotype_col}' -v pheno=1 $fam > typed_phenotype.txt
     """
 }
 
@@ -741,21 +702,14 @@ process UPDATE_PHENOTYPE_RAW {
     input:
     tuple path(bed), path(bim), path(fam)
     path phenotype_file
+    path match_script
 
     output:
     path "raw_phenotype.txt"
 
     script:
     """
-    echo "FID IID ${params.phenotype_col}" > raw_phenotype.txt
-    tail -n +2 $phenotype_file > pheno_data.txt
-    cat $fam | while read fid iid rest; do
-        orig_id=\$(echo \$iid | cut -d'_' -f1)
-        pheno_value=\$(grep -w \$orig_id pheno_data.txt | awk '{print \$3}')
-        if [ ! -z "\$pheno_value" ]; then
-            echo "\$fid \$iid \$pheno_value" >> raw_phenotype.txt
-        fi
-    done
+    awk -f $match_script -v table=$phenotype_file -v cols='${params.phenotype_col}' -v pheno=1 $fam > raw_phenotype.txt
     """
 }
 
@@ -763,21 +717,14 @@ process UPDATE_PHENOTYPE_QC {
     input:
     tuple path(bed), path(bim), path(fam)
     path phenotype_file
+    path match_script
 
     output:
     path "qc_phenotype.txt"
 
     script:
     """
-    echo "FID IID ${params.phenotype_col}" > qc_phenotype.txt
-    tail -n +2 $phenotype_file > pheno_data.txt
-    cat $fam | while read fid iid rest; do
-        orig_id=\$(echo \$iid | cut -d'_' -f1)
-        pheno_value=\$(grep -w \$orig_id pheno_data.txt | awk '{print \$3}')
-        if [ ! -z "\$pheno_value" ]; then
-            echo "\$fid \$iid \$pheno_value" >> qc_phenotype.txt
-        fi
-    done
+    awk -f $match_script -v table=$phenotype_file -v cols='${params.phenotype_col}' -v pheno=1 $fam > qc_phenotype.txt
     """
 }
 
@@ -790,7 +737,7 @@ process PLINK2_GWAS_TYPED {
     path phenotype
 
     output:
-    path "typed_gwas.${params.phenotype_col}.glm.firth", emit: results
+    path "typed_gwas.${params.phenotype_col}.glm.{firth,linear}", emit: results
     path "typed_gwas.log"
 
     script:
@@ -809,7 +756,7 @@ process PLINK2_GWAS_RAW {
     path phenotype
 
     output:
-    path "raw_gwas.${params.phenotype_col}.glm.firth", emit: results
+    path "raw_gwas.${params.phenotype_col}.glm.{firth,linear}", emit: results
     path "raw_gwas.log"
 
     script:
@@ -828,7 +775,7 @@ process PLINK2_GWAS_QC {
     path phenotype
 
     output:
-    path "qc_gwas.${params.phenotype_col}.glm.firth", emit: results
+    path "qc_gwas.${params.phenotype_col}.glm.{firth,linear}", emit: results
     path "qc_gwas.log"
 
     script:
@@ -858,7 +805,7 @@ workflow.onError {
             summary = 'Phenotype file does not share sample IDs with your VCF.'
             rem = [
                 kind: 'retry',
-                hint: 'Upload a phenotype file whose sample IDs match the VCF, or submit a VCF derived from 1000 Genomes samples if using the default phenotype file.',
+                hint: 'Upload phenotype and covariate files whose IID column matches the sample IDs in your VCF.',
             ]
         } else if (lowered.contains('compilation') || lowered.contains('token recognition')) {
             code = 'PIPELINE_COMPILATION_ERROR'

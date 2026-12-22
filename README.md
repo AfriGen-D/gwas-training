@@ -10,6 +10,7 @@ as an optional post-imputation analysis workflow.
 - Quality control: MAF, missingness (sample + variant), HWE
 - Population stratification check: PCA + plots
 - Phenotype + covariate matching against FAM sample IDs
+- Principal components added as covariates
 - Association analysis (PLINK2 `--glm firth`)
 - Optional R² comparison between typed vs imputed variants
 
@@ -50,8 +51,20 @@ SIM001  SIM001  1
 SIM002  SIM002  2
 ```
 
-For case/control traits use `1` for control and `2` for case. The covariate file
-has the same first two columns, followed by one column per covariate.
+For case/control traits use `1` for control and `2` for case. A column holding
+only `0` and `1` is read as control and case. Any other numbers are treated as a
+quantitative trait, and the result file then ends in `.glm.linear` instead of
+`.glm.firth`. Choose the column with `--phenotype_col`.
+
+The covariate file has the same first two columns, followed by one column per
+covariate. Choose columns with `--covariate_cols AGE,SEX`.
+
+Samples are matched on the exact `IID`. The first four principal components are
+added to the model to correct for population structure; change this with
+`--pcs_as_covariates` (`0` turns it off).
+
+To analyse several chromosomes together, pass a quoted pattern such as
+`--genotype "data/chr*.vcf.gz"`.
 
 PCA needs at least 50 samples; with fewer, PLINK 2 stops with an error.
 
