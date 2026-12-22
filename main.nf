@@ -156,7 +156,7 @@ process VCF_TO_PLINK {
     plink2 \\
         --vcf $vcf \\
         --max-alleles 2 \\
-        --set-missing-var-ids '@:#:\\$r:\\$a' \\
+        --set-missing-var-ids '@:#:\$r:\$a' \\
         --new-id-max-allele-len 100 \\
         --make-bed \\
         --out plink_converted
